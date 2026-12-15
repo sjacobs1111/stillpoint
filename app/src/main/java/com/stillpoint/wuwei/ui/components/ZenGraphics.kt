@@ -85,8 +85,7 @@ fun HankoSeal(darkMode: Boolean) {
         contentAlignment = Alignment.Center
     ) {
         Text(
-            text = "無
-為",
+            text = "無\n為",
             color = sealColor,
             fontSize = 10.sp,
             lineHeight = 11.sp,
