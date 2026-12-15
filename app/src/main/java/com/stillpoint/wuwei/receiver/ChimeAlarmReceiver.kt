@@ -67,10 +67,7 @@ class ChimeAlarmReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun isPhoneMutedOrDnd(context: Context): Boolean {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        if (am.ringerMode != AudioManager.RINGER_MODE_NORMAL) return true
-
+   private fun isPhoneMutedOrDnd(context: Context): Boolean {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val filter = nm.currentInterruptionFilter
         return filter != NotificationManager.INTERRUPTION_FILTER_ALL &&
