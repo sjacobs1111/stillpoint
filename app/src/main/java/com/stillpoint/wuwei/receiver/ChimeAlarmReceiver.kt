@@ -8,7 +8,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.AudioManager
 import android.os.Build
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
@@ -22,7 +21,7 @@ import kotlin.concurrent.thread
 class ChimeAlarmReceiver : BroadcastReceiver() {
 
     companion object {
-        const val CHANNEL_ID = "stillpoint_chime_channel"
+        const val CHANNEL_ID = "oasis_chime_channel"
         private const val NOTIFICATION_ID = 10801
         private val BREATH_CUES = listOf(
             "Wu Wei — Drop your shoulders and let the exhale last twice as long as the inhale.",
@@ -38,26 +37,27 @@ class ChimeAlarmReceiver : BroadcastReceiver() {
 
         val pendingResult = goAsync()
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-        val wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Stillpoint:ChimeWakeLock")
-        wakeLock.acquire(15_000L)
+        val wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Oasis:ChimeWakeLock")
+        wakeLock.acquire(18_000L)
 
-        thread(name = "StillpointChimeThread") {
+        thread(name = "OasisChimeThread") {
             try {
-                val suppressedByDnd = config.respectDnd && isPhoneMutedOrDnd(context)
+                val suppressedByDnd = config.respectDnd && isDndActive(context)
                 if (!suppressedByDnd) {
                     if (config.breathCue) {
                         postBreathNotification(context)
                     }
-                    ChimeSynthesizer.playBlocking(
+                    ChimeSynthesizer.playWithMasterVolume(
+                        context = context,
                         sound = config.sound,
-                        volume = config.volume,
+                        masterVolume = config.volume,
                         decaySeconds = config.decaySeconds,
                         softAttack = config.softAttack,
-                        doubleChime = config.doubleChime
+                        doubleChime = config.doubleChime,
+                        respectCalls = true
                     )
                 }
             } finally {
-                // Always schedule the next random chime
                 ChimeScheduler.scheduleNext(context, config, forceRecompute = true)
                 if (wakeLock.isHeld) {
                     wakeLock.release()
@@ -67,7 +67,7 @@ class ChimeAlarmReceiver : BroadcastReceiver() {
         }
     }
 
-   private fun isPhoneMutedOrDnd(context: Context): Boolean {
+    private fun isDndActive(context: Context): Boolean {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val filter = nm.currentInterruptionFilter
         return filter != NotificationManager.INTERRUPTION_FILTER_ALL &&
@@ -88,8 +88,8 @@ class ChimeAlarmReceiver : BroadcastReceiver() {
             "Mindfulness Chimes",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "Gentle mindfulness reminders when Stillpoint chimes"
-            setSound(null, null) // Audio is synthesized directly by ChimeSynthesizer
+            description = "Gentle mindfulness reminders when Oasis chimes"
+            setSound(null, null)
             enableVibration(false)
         }
         nm.createNotificationChannel(channel)
@@ -102,7 +102,7 @@ class ChimeAlarmReceiver : BroadcastReceiver() {
         val cue = BREATH_CUES.random()
         val notif = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("Stillpoint 無為")
+            .setContentTitle("Oasis 無為")
             .setContentText(cue)
             .setStyle(NotificationCompat.BigTextStyle().bigText(cue))
             .setPriority(NotificationCompat.PRIORITY_LOW)

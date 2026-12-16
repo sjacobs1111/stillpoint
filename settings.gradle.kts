@@ -13,5 +13,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Stillpoint"
+rootProject.name = "Oasis"
 include(":app")

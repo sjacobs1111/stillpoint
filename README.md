@@ -1,18 +1,14 @@
-# Stillpoint 無為 — Native Android Mindfulness Chime
+# Oasis 無為 — Native Android Mindfulness Chime
 
-A serene, battery-friendly native Android app (Kotlin + Jetpack Compose) that plays a warm, organic meditation chime randomly around your chosen interval—with full control over active listening hours, days of the week, quiet blocks, one-tap pauses, Do Not Disturb respect, and Light (Washi) / Dark (Sumi-Ink) themes.
+A serene, battery-friendly native Android app (Kotlin + Jetpack Compose) with an **Ensō + Yin-Yang** app icon, **Wu Wei (無為)** calligraphy, Light (Washi) & Dark (Sumi-Ink) modes, 8 organic synthesized chimes, and smart **Master Chime Volume** automation.
 
-## Build & Install Without Android Studio (GitHub Actions)
+## Key Features
+- **Ensō + Yin-Yang Icon & Sumi-e Aesthetic:** Minimalist Washi (Light) and Sumi-Ink (Dark) themes.
+- **Master Chime Volume Auto-Shift & Restore:** Even if your phone is on Vibrate or Media volume is at 0, Oasis silently shifts Media volume to your chosen Master Chime Volume, plays the chime, and restores your exact previous volume immediately afterward.
+- **Pause & Resume Media:** If music or a podcast is playing, Oasis requests transient audio focus so your track pauses smoothly, the chime rings at your Master Volume, your volume reverts, and playback resumes automatically.
+- **Active Call Guard:** Automatically skips (and reschedules) if you're on a phone or video call.
 
-1. **Create a new GitHub repository** (e.g., `stillpoint`) — public or private both work.
-2. **Upload all files from this zip** into the root of that repository (make sure the `.github/workflows/build-apk.yml` file is included).
-3. Open the **Actions** tab in your GitHub repository.
-   - The **Build Stillpoint APK** workflow runs automatically on push (or click **Run workflow**).
-4. Wait ~2–3 minutes for the green checkmark, click the completed run, and download the **Stillpoint-WuWei-APK** artifact.
-5. Unzip it on your Android phone and tap **`app-debug.apk`** to install (Android will prompt you to allow installing from your browser/Files app once).
-
-## Recommended Phone Settings (1-Time Setup)
-
-- **Exact Alarms:** If prompted inside Stillpoint, tap **Allow** so chimes wake accurately even when your phone is locked in your pocket.
-- **Battery Optimization:** Go to *Settings → Apps → Stillpoint 無為 → Battery → Unrestricted* so Android Doze mode never delays your chime.
-- **Test It Right Away:** Tap **Test Alarm (5s)**, lock your phone screen immediately, and listen for the chime five seconds later.
+## Build via GitHub Actions (No Android Studio Needed)
+1. Upload the files in this zip to your GitHub repository (replacing existing files).
+2. Open the **Actions** tab → wait ~2 minutes for **Build Oasis APK** to turn green ✅.
+3. Download **`Oasis-WuWei-APK`**, unzip on your phone, and tap **`app-debug.apk`** to install.

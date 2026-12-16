@@ -3,15 +3,26 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Minimalist Ensō Circle -->
+    <!-- Organic Sumi-e Ensō Brush Circle -->
     <path
         android:fillColor="#00000000"
         android:strokeColor="#1C1B19"
-        android:strokeWidth="6"
+        android:strokeWidth="6.2"
         android:strokeLineCap="round"
-        android:pathData="M71,29 C84,39 87,59 77,73 C67,87 46,90 32,79 C18,68 17,47 28,33 C37,22 52,19 64,24" />
-    <!-- Subtle Cinnabar Seal Dot -->
+        android:pathData="M72,28 C85,38 88,59 78,73 C67,87 46,90 32,79 C18,68 17,47 28,33 C37,22 52,19 64,24" />
+    <!-- Centered Yin-Yang (Taijitu) inside Ensō -->
     <path
-        android:fillColor="#A33B2E"
-        android:pathData="M54,48 A6,6 0 1,0 54,60 A6,6 0 1,0 54,48 Z" />
+        android:fillColor="#FAF7F0"
+        android:strokeColor="#1C1B19"
+        android:strokeWidth="1.8"
+        android:pathData="M54,39 A15,15 0 1,0 54,69 A15,15 0 1,0 54,39 Z" />
+    <path
+        android:fillColor="#1C1B19"
+        android:pathData="M54,39 A15,15 0 0,1 54,69 A7.5,7.5 0 0,1 54,54 A7.5,7.5 0 0,0 54,39 Z" />
+    <path
+        android:fillColor="#1C1B19"
+        android:pathData="M54,44.2 A2.3,2.3 0 1,0 54,48.8 A2.3,2.3 0 1,0 54,44.2 Z" />
+    <path
+        android:fillColor="#FAF7F0"
+        android:pathData="M54,59.2 A2.3,2.3 0 1,0 54,63.8 A2.3,2.3 0 1,0 54,59.2 Z" />
 </vector>

@@ -1,16 +1,21 @@
 package com.stillpoint.wuwei.audio
 
+import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import com.stillpoint.wuwei.model.ChimeSound
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 object ChimeSynthesizer {
     private const val SAMPLE_RATE = 44100
+    private val playbackLock = Any()
 
     private data class Partial(
         val freq: Double,
@@ -20,9 +25,95 @@ object ChimeSynthesizer {
         val attackSec: Double
     )
 
-    fun playBlocking(
+    /**
+     * Plays the chime at the app's Master Volume:
+     * 1. Skips cleanly if user is in an active phone/video call (when respectCalls = true).
+     * 2. Requests AUDIOFOCUS_GAIN_TRANSIENT so active music/podcasts pause cleanly.
+     * 3. Saves current Media volume, shifts silently to Master Volume (even if muted), plays chime.
+     * 4. Restores exact previous Media volume in finally{}, then releases focus so media resumes.
+     */
+    fun playWithMasterVolume(
+        context: Context,
         sound: ChimeSound,
-        volume: Float,
+        masterVolume: Float,
+        decaySeconds: Float,
+        softAttack: Boolean,
+        doubleChime: Boolean,
+        respectCalls: Boolean = true
+    ) {
+        synchronized(playbackLock) {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+            // Guard against interrupting active phone or voice/video calls
+            if (respectCalls) {
+                val mode = am.mode
+                if (mode == AudioManager.MODE_IN_CALL ||
+                    mode == AudioManager.MODE_IN_COMMUNICATION ||
+                    mode == AudioManager.MODE_RINGTONE
+                ) {
+                    return
+                }
+            }
+
+            val audioAttributes = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build()
+
+            val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(audioAttributes)
+                .setAcceptsDelayedFocusGain(false)
+                .setWillPauseWhenDucked(false)
+                .build()
+
+            val wasMusicActive = am.isMusicActive
+            am.requestAudioFocus(focusRequest)
+
+            // Let Spotify / Pocket Casts / YouTube finish fading into pause before shifting volume
+            if (wasMusicActive) {
+                try {
+                    Thread.sleep(220L)
+                } catch (_: InterruptedException) {}
+            }
+
+            val originalVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val maxVolume = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val targetVolume = (masterVolume.coerceIn(0.05f, 1.0f) * maxVolume)
+                .roundToInt()
+                .coerceIn(1, maxVolume)
+
+            try {
+                // Shift Media volume silently (flag 0 = no on-screen popup)
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVolume, 0)
+                playPcmBlocking(
+                    audioAttributes = audioAttributes,
+                    sound = sound,
+                    decaySeconds = decaySeconds,
+                    softAttack = softAttack,
+                    doubleChime = doubleChime
+                )
+            } finally {
+                // Always restore exact prior Media volume BEFORE resuming paused music
+                try {
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, originalVolume, 0)
+                } catch (_: Exception) {}
+
+                if (wasMusicActive) {
+                    try {
+                        Thread.sleep(120L)
+                    } catch (_: InterruptedException) {}
+                }
+
+                try {
+                    am.abandonAudioFocusRequest(focusRequest)
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun playPcmBlocking(
+        audioAttributes: AudioAttributes,
+        sound: ChimeSound,
         decaySeconds: Float,
         softAttack: Boolean,
         doubleChime: Boolean
@@ -39,7 +130,7 @@ object ChimeSynthesizer {
                 val startSample = ((offsetSec + p.delaySec) * SAMPLE_RATE).toInt()
                 val endSample = min(numSamples, startSample + ((p.decaySec + 0.3) * SAMPLE_RATE).toInt())
                 val attSamples = (p.attackSec * SAMPLE_RATE).toInt().coerceAtLeast(1)
-                val tau = p.decaySec / 6.2 // natural exponential decay (~-54 dB at decaySec)
+                val tau = p.decaySec / 6.2
                 val omega = 2.0 * PI * p.freq / SAMPLE_RATE
 
                 for (i in startSample until endSample) {
@@ -70,7 +161,7 @@ object ChimeSynthesizer {
         val dt = 1.0 / SAMPLE_RATE
         val alpha = dt / (rc + dt)
         var prev = 0.0
-        val gain = (volume.coerceIn(0.1f, 1.0f) * 0.52).toDouble()
+        val gain = 0.60 // Full clean dynamic range; hardware Media volume sets Master loudness
         val pcm = ShortArray(numSamples)
 
         for (i in 0 until numSamples) {
@@ -79,11 +170,6 @@ object ChimeSynthesizer {
             val scaled = (filtered * gain).coerceIn(-0.98, 0.98)
             pcm[i] = (scaled * Short.MAX_VALUE).toInt().toShort()
         }
-
-        val audioAttributes = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-            .build()
 
         val format = AudioFormat.Builder()
             .setSampleRate(SAMPLE_RATE)

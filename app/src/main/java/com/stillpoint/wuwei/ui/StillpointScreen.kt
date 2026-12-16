@@ -69,12 +69,14 @@ fun StillpointScreen(
     fun playPreview(sound: ChimeSound = config.sound) {
         chimePulse++
         thread(name = "PreviewChime") {
-            ChimeSynthesizer.playBlocking(
+            ChimeSynthesizer.playWithMasterVolume(
+                context = context,
                 sound = sound,
-                volume = config.volume,
+                masterVolume = config.volume,
                 decaySeconds = config.decaySeconds,
                 softAttack = config.softAttack,
-                doubleChime = config.doubleChime
+                doubleChime = config.doubleChime,
+                respectCalls = false
             )
         }
     }
@@ -102,7 +104,7 @@ fun StillpointScreen(
                     YinYangIcon(size = 34.dp, darkMode = dark)
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Stillpoint 無為", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                            Text("Oasis 無為", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                             HankoSeal(darkMode = dark)
                         }
                         Text(
@@ -548,13 +550,18 @@ private fun SoundLabPanel(
 
             // Volume
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Volume", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text("Master Chime Volume", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 Text("${(config.volume * 100).roundToInt()}%", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
             Slider(
                 value = config.volume,
                 onValueChange = { onUpdate(config.copy(volume = it), false) },
                 valueRange = 0.1f..1.0f
+            )
+            Text(
+                "Temporarily shifts phone volume to this level (even if muted), pauses media, chimes, then restores your volume.",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
             // Decay
@@ -765,8 +772,8 @@ private fun ScheduleDetailsPanel(
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
             ToggleRow(
-                title = "Respect Do Not Disturb & Silent Mode",
-                subtitle = "Suppresses chimes automatically when your phone is muted or on DND",
+                title = "Respect Do Not Disturb",
+                subtitle = "Silences chimes during DND (Vibrate & muted Media still chime at Master Volume)",
                 checked = config.respectDnd
             ) {
                 onUpdate(config.copy(respectDnd = it), false)
