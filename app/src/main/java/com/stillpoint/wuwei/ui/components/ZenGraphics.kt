@@ -26,10 +26,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -98,6 +98,7 @@ fun HankoSeal(darkMode: Boolean) {
 fun EnsoChimeButton(
     chimePulseKey: Int,
     darkMode: Boolean,
+    hapticOnlyMode: Boolean = false,
     onTap: () -> Unit
 ) {
     val rippleProgress = remember { Animatable(0f) }
@@ -183,12 +184,193 @@ fun EnsoChimeButton(
             YinYangIcon(size = 38.dp, rotationDegrees = spinDegrees.value, darkMode = darkMode)
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "TAP TO CHIME",
+                text = if (hapticOnlyMode) "TAP FOR PULSE" else "TAP TO CHIME",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 letterSpacing = 1.4.sp,
                 fontWeight = FontWeight.SemiBold
             )
+        }
+    }
+}
+
+/**
+ * Animated Ensō brush circle for the 2:1 Breath Pacer.
+ * - breathLevel: 0f (empty) -> 1f (full inhale), then smoothly 1f -> 0f over 2x exhale duration.
+ */
+@Composable
+fun EnsoBreathPacerVisual(
+    breathLevel: Float,
+    isInhale: Boolean,
+    remainingSec: Int,
+    darkMode: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val strokeColor = if (darkMode) ZenColors.MoonInk else ZenColors.SumiInk
+    val bronzeColor = if (darkMode) ZenColors.BronzeDark else ZenColors.Bronze
+    val sageColor = if (darkMode) ZenColors.SageDark else ZenColors.Sage
+
+    Box(
+        modifier = modifier.size(252.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val clamped = breathLevel.coerceIn(0f, 1f)
+            val baseR = size.minDimension * (0.31f + 0.08f * clamped)
+
+            // Faint washi ink guide halo
+            drawCircle(
+                color = strokeColor.copy(alpha = 0.09f),
+                radius = size.minDimension * 0.39f,
+                style = Stroke(width = 2.dp.toPx())
+            )
+
+            // Soft breath aura that blooms on inhale and settles on exhale
+            drawCircle(
+                color = (if (isInhale) sageColor else bronzeColor).copy(alpha = 0.08f + 0.10f * clamped),
+                radius = baseR + 10.dp.toPx() * clamped
+            )
+
+            // Main Ensō brush arc drawing in (inhale) and releasing (exhale)
+            val sweep = 24f + 306f * clamped
+            val arcSize = Size(baseR * 2f, baseR * 2f)
+            val topLeft = Offset(center.x - baseR, center.y - baseR)
+            drawArc(
+                color = strokeColor.copy(alpha = 0.42f + 0.52f * clamped),
+                startAngle = -90f,
+                sweepAngle = sweep,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = Stroke(
+                    width = (9.dp.toPx() + 5.dp.toPx() * clamped),
+                    cap = StrokeCap.Round
+                )
+            )
+
+            // Secondary dry-brush bronze echo
+            val innerR = baseR - 8.dp.toPx()
+            drawArc(
+                color = bronzeColor.copy(alpha = 0.20f + 0.40f * clamped),
+                startAngle = -72f,
+                sweepAngle = (sweep * 0.65f).coerceAtLeast(12f),
+                useCenter = false,
+                topLeft = Offset(center.x - innerR, center.y - innerR),
+                size = Size(innerR * 2f, innerR * 2f),
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+            )
+        }
+
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            YinYangIcon(
+                size = 34.dp,
+                rotationDegrees = breathLevel * 180f,
+                darkMode = darkMode
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = if (isInhale) "INHALE" else "EXHALE",
+                fontSize = 13.sp,
+                letterSpacing = 2.6.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (isInhale) sageColor else bronzeColor
+            )
+            Text(
+                text = "${remainingSec}s",
+                fontSize = 30.sp,
+                fontFamily = FontFamily.Serif,
+                fontWeight = FontWeight.Normal,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+/**
+ * Animated Ensō progress ring for the One-Tap Threshold Bell 20–30s countdown.
+ */
+@Composable
+fun EnsoThresholdRing(
+    progress: Float,
+    remainingSec: Int,
+    isFinished: Boolean,
+    darkMode: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val strokeColor = if (darkMode) ZenColors.MoonInk else ZenColors.SumiInk
+    val bronzeColor = if (darkMode) ZenColors.BronzeDark else ZenColors.Bronze
+    val sageColor = if (darkMode) ZenColors.SageDark else ZenColors.Sage
+
+    Box(
+        modifier = modifier.size(224.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val clamped = progress.coerceIn(0f, 1f)
+            val baseR = size.minDimension * 0.39f
+            val arcSize = Size(baseR * 2f, baseR * 2f)
+            val topLeft = Offset(center.x - baseR, center.y - baseR)
+
+            // Faint sumi-e track
+            drawArc(
+                color = strokeColor.copy(alpha = 0.12f),
+                startAngle = -52f,
+                sweepAngle = 328f,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = Stroke(width = 11.dp.toPx(), cap = StrokeCap.Round)
+            )
+
+            // Active completing Ensō stroke
+            drawArc(
+                color = if (isFinished) sageColor else strokeColor.copy(alpha = 0.90f),
+                startAngle = -52f,
+                sweepAngle = 328f * clamped,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = Stroke(width = 11.dp.toPx(), cap = StrokeCap.Round)
+            )
+
+            // Inner bronze ring
+            val innerR = baseR - 8.dp.toPx()
+            drawArc(
+                color = bronzeColor.copy(alpha = 0.40f),
+                startAngle = -35f,
+                sweepAngle = 210f * clamped,
+                useCenter = false,
+                topLeft = Offset(center.x - innerR, center.y - innerR),
+                size = Size(innerR * 2f, innerR * 2f),
+                style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
+            )
+        }
+
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            if (isFinished) {
+                YinYangIcon(size = 36.dp, darkMode = darkMode)
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "READY",
+                    fontSize = 14.sp,
+                    letterSpacing = 2.4.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = sageColor
+                )
+            } else {
+                Text(
+                    text = "${remainingSec}s",
+                    fontSize = 38.sp,
+                    fontFamily = FontFamily.Serif,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "ARRIVE & RESET",
+                    fontSize = 10.sp,
+                    letterSpacing = 1.8.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }

@@ -3,7 +3,6 @@
 package com.stillpoint.wuwei.ui
 
 import android.app.TimePickerDialog
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -18,30 +17,43 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.Spa
+import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.stillpoint.wuwei.audio.ChimeSynthesizer
+import com.stillpoint.wuwei.audio.HapticPulse
 import com.stillpoint.wuwei.model.ChimeSound
+import com.stillpoint.wuwei.model.DEFAULT_PERSONAL_PROMPTS
+import com.stillpoint.wuwei.model.DEFAULT_THRESHOLD_DOORWAYS
 import com.stillpoint.wuwei.model.QuietBlock
 import com.stillpoint.wuwei.model.RandomMode
 import com.stillpoint.wuwei.model.StillpointConfig
+import com.stillpoint.wuwei.model.ThresholdDoorway
+import com.stillpoint.wuwei.receiver.ChimeAlarmReceiver
 import com.stillpoint.wuwei.schedule.ChimeScheduler
+import com.stillpoint.wuwei.ui.components.BreathPacerOverlay
 import com.stillpoint.wuwei.ui.components.EnsoChimeButton
 import com.stillpoint.wuwei.ui.components.HankoSeal
+import com.stillpoint.wuwei.ui.components.PromptCardOverlay
+import com.stillpoint.wuwei.ui.components.ThresholdBellOverlay
 import com.stillpoint.wuwei.ui.components.YinYangIcon
 import com.stillpoint.wuwei.ui.theme.ZenColors
 import java.text.SimpleDateFormat
@@ -54,6 +66,9 @@ import kotlin.math.roundToInt
 @Composable
 fun StillpointScreen(
     config: StillpointConfig,
+    incomingPrompt: String? = null,
+    openPacerSignal: Int = 0,
+    onConsumeIncomingPrompt: () -> Unit = {},
     onUpdateConfig: (StillpointConfig, Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -61,24 +76,106 @@ fun StillpointScreen(
     var chimePulse by remember { mutableIntStateOf(0) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
+    var activePromptCard by remember { mutableStateOf<String?>(null) }
+    var showBreathPacer by remember { mutableStateOf(false) }
+    var pacerPrompt by remember { mutableStateOf<String?>(null) }
+    var activeDoorway by remember { mutableStateOf<ThresholdDoorway?>(null) }
+
     val dark = config.darkMode
     val sageColor = if (dark) ZenColors.SageDark else ZenColors.Sage
     val cinnabarColor = if (dark) ZenColors.CinnabarDark else ZenColors.Cinnabar
     val bronzeColor = if (dark) ZenColors.BronzeDark else ZenColors.Bronze
 
-    fun playPreview(sound: ChimeSound = config.sound) {
+    // Open Ensō 2:1 Breath Pacer automatically when tapping a chime notification (or on launch if enabled)
+    LaunchedEffect(openPacerSignal, incomingPrompt) {
+        if (openPacerSignal > 0) {
+            pacerPrompt = incomingPrompt ?: if (config.promptCardsEnabled) {
+                config.nextPromptAndIndex().first
+            } else {
+                null
+            }
+            showBreathPacer = true
+            onConsumeIncomingPrompt()
+        }
+    }
+
+    fun triggerChimeOrPulse(
+        sound: ChimeSound = config.sound,
+        showPromptIfEnabled: Boolean = false
+    ) {
         chimePulse++
-        thread(name = "PreviewChime") {
-            ChimeSynthesizer.playWithMasterVolume(
+        if (showPromptIfEnabled && config.promptCardsEnabled) {
+            val (nextPrompt, nextIdx) = config.nextPromptAndIndex()
+            onUpdateConfig(config.copy(lastPromptIndex = nextIdx), false)
+            activePromptCard = nextPrompt
+        }
+
+        if (config.hapticOnlyMode) {
+            HapticPulse.playPocketPulse(
                 context = context,
-                sound = sound,
-                masterVolume = config.volume,
-                decaySeconds = config.decaySeconds,
-                softAttack = config.softAttack,
-                doubleChime = config.doubleChime,
+                doubleEcho = config.doubleChime,
                 respectCalls = false
             )
+        } else {
+            val duck = config.isDuckingEnabled(sound)
+            thread(name = "PreviewChime") {
+                ChimeSynthesizer.playWithMasterVolume(
+                    context = context,
+                    sound = sound,
+                    masterVolume = config.volume,
+                    decaySeconds = config.decaySeconds,
+                    softAttack = config.softAttack,
+                    doubleChime = config.doubleChime,
+                    respectCalls = false,
+                    duckMedia = duck
+                )
+            }
         }
+    }
+
+    // Overlays
+    activePromptCard?.let { prompt ->
+        PromptCardOverlay(
+            promptText = prompt,
+            darkMode = dark,
+            onDismiss = { activePromptCard = null },
+            onOpenBreathPacer = {
+                pacerPrompt = prompt
+                activePromptCard = null
+                showBreathPacer = true
+            }
+        )
+    }
+
+    if (showBreathPacer) {
+        BreathPacerOverlay(
+            inhaleSec = config.breathInhaleSec,
+            audioEnabled = config.breathPacerAudio,
+            masterVolume = config.volume,
+            darkMode = dark,
+            promptText = pacerPrompt,
+            onChangeInhaleSec = { sec ->
+                onUpdateConfig(config.copy(breathInhaleSec = sec), false)
+            },
+            onToggleAudio = { enabled ->
+                onUpdateConfig(config.copy(breathPacerAudio = enabled), false)
+            },
+            onDismiss = { showBreathPacer = false }
+        )
+    }
+
+    activeDoorway?.let { doorway ->
+        ThresholdBellOverlay(
+            doorway = doorway,
+            durationSec = config.thresholdDurationSec,
+            masterVolume = config.volume,
+            hapticOnlyMode = config.hapticOnlyMode,
+            darkMode = dark,
+            onChangeDuration = { sec ->
+                onUpdateConfig(config.copy(thresholdDurationSec = sec), false)
+            },
+            onDismiss = { activeDoorway = null }
+        )
     }
 
     Surface(
@@ -100,11 +197,21 @@ fun StillpointScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     YinYangIcon(size = 34.dp, darkMode = dark)
                     Column {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Oasis 無為", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                "Oasis 無為",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
                             HankoSeal(darkMode = dark)
                         }
                         Text(
@@ -132,7 +239,9 @@ fun StillpointScreen(
                     shape = RoundedCornerShape(18.dp)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -165,7 +274,9 @@ fun StillpointScreen(
                 shape = RoundedCornerShape(26.dp)
             ) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(18.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Row(
@@ -179,6 +290,7 @@ fun StillpointScreen(
                                 text = when {
                                     !config.enabled -> "Resting (Off)"
                                     isPaused -> "Temporarily Paused"
+                                    config.hapticOnlyMode -> "Pocket Pulse (Silent)"
                                     else -> "Active & Listening"
                                 },
                                 fontWeight = FontWeight.SemiBold,
@@ -207,7 +319,8 @@ fun StillpointScreen(
                     EnsoChimeButton(
                         chimePulseKey = chimePulse,
                         darkMode = dark,
-                        onTap = { playPreview() }
+                        hapticOnlyMode = config.hapticOnlyMode,
+                        onTap = { triggerChimeOrPulse(showPromptIfEnabled = true) }
                     )
 
                     Row(
@@ -215,7 +328,7 @@ fun StillpointScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            "NEXT CHIME",
+                            if (config.hapticOnlyMode) "NEXT PULSE" else "NEXT CHIME",
                             fontSize = 11.sp,
                             letterSpacing = 1.2.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -254,6 +367,63 @@ fun StillpointScreen(
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))
+
+                    // Quick Mode Row: Breathe 2:1 + Pocket Pulse Toggle
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = {
+                                pacerPrompt = if (config.promptCardsEnabled) {
+                                    val (nextPrompt, nextIdx) = config.nextPromptAndIndex()
+                                    onUpdateConfig(config.copy(lastPromptIndex = nextIdx), false)
+                                    nextPrompt
+                                } else {
+                                    null
+                                }
+                                showBreathPacer = true
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.Default.Air, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Breathe 2:1", fontSize = 12.sp, maxLines = 1)
+                        }
+
+                        val pulseActive = config.hapticOnlyMode
+                        FilledTonalButton(
+                            onClick = {
+                                val next = !pulseActive
+                                onUpdateConfig(config.copy(hapticOnlyMode = next), false)
+                                if (next) {
+                                    HapticPulse.playPocketPulse(context, doubleEcho = false, respectCalls = false)
+                                    statusMessage = "Pocket Pulse on — silent tapered vibration"
+                                } else {
+                                    statusMessage = "Audio chimes restored"
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = if (pulseActive) sageColor.copy(alpha = 0.24f)
+                                else MaterialTheme.colorScheme.surfaceVariant,
+                                contentColor = if (pulseActive) sageColor
+                                else MaterialTheme.colorScheme.onSurface
+                            )
+                        ) {
+                            Icon(Icons.Default.Vibration, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (pulseActive) "Pocket Pulse: On" else "Pocket Pulse",
+                                fontSize = 12.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
 
                     // Quick Pause Row
                     Row(
@@ -315,7 +485,11 @@ fun StillpointScreen(
                         Button(
                             onClick = {
                                 ChimeScheduler.scheduleQuickTest(context, 5)
-                                statusMessage = "Background alarm set — lock screen to test (5s)!"
+                                statusMessage = if (config.hapticOnlyMode) {
+                                    "Background Pocket Pulse set (5s) — lock screen to test!"
+                                } else {
+                                    "Background alarm set (5s) — lock screen to test!"
+                                }
                             },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(14.dp)
@@ -340,16 +514,97 @@ fun StillpointScreen(
                 }
             }
 
+            // One-Tap Threshold Bell Card
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                shape = RoundedCornerShape(24.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("One-Tap Threshold Bell", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                            Text(
+                                "Single Bonshō strike + ${config.thresholdDurationSec}s doorway reset",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Default.Spa,
+                            contentDescription = null,
+                            tint = bronzeColor,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    DEFAULT_THRESHOLD_DOORWAYS.chunked(2).forEach { rowDoorways ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowDoorways.forEach { doorway ->
+                                Card(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { activeDoorway = doorway },
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant
+                                    ),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    shape = RoundedCornerShape(16.dp)
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        Text(
+                                            text = doorway.title,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = doorway.subtitle,
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(top = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Always-Visible Active Listen Schedule Card
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 shape = RoundedCornerShape(24.dp)
             ) {
-                Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Text("Active Listen Schedule", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
 
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                         TimePickerBox(
                             label = "LISTEN FROM",
                             minutes = config.startMin,
@@ -367,7 +622,10 @@ fun StillpointScreen(
                     }
 
                     // Quick Presets
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         listOf(
                             "8a–6p" to (8 * 60 to 18 * 60),
                             "8a–8p" to (8 * 60 to 20 * 60),
@@ -392,7 +650,6 @@ fun StillpointScreen(
                             .clip(RoundedCornerShape(8.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant)
                     ) {
-                        // Clean Canvas 24-hour Yin/Yang timeline
                         androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
                             val w = size.width
                             val h = size.height
@@ -433,7 +690,10 @@ fun StillpointScreen(
                             }
                         }
                     }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
                         listOf("12a", "6a", "12p", "6p", "12a").forEach {
                             Text(it, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -441,26 +701,39 @@ fun StillpointScreen(
                 }
             }
 
-            // Tab Selector
+            // Tab Selector (4 concise tabs)
             TabRow(
                 selectedTabIndex = selectedTab,
                 containerColor = MaterialTheme.colorScheme.surfaceVariant,
                 modifier = Modifier.clip(RoundedCornerShape(16.dp))
             ) {
-                listOf("Sound Lab", "Randomness", "Days & Quiet").forEachIndexed { idx, title ->
+                listOf("Sound", "Prompts", "Rhythm", "Days").forEachIndexed { idx, title ->
                     Tab(
                         selected = selectedTab == idx,
                         onClick = { selectedTab = idx },
-                        text = { Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                        text = { Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
                     )
                 }
             }
 
             // Tab Panels
             when (selectedTab) {
-                0 -> SoundLabPanel(config, onUpdateConfig, onPreview = { playPreview(it) })
-                1 -> RandomnessPanel(config, onUpdateConfig)
-                2 -> ScheduleDetailsPanel(config, onUpdateConfig)
+                0 -> SoundLabPanel(
+                    config = config,
+                    onUpdate = onUpdateConfig,
+                    onPreview = { triggerChimeOrPulse(sound = it, showPromptIfEnabled = false) }
+                )
+                1 -> PromptsAndBreathPanel(
+                    config = config,
+                    onUpdate = onUpdateConfig,
+                    onPreviewPrompt = { prompt -> activePromptCard = prompt },
+                    onOpenPacer = {
+                        pacerPrompt = if (config.promptCardsEnabled) config.nextPromptAndIndex().first else null
+                        showBreathPacer = true
+                    }
+                )
+                2 -> RandomnessPanel(config, onUpdateConfig)
+                3 -> ScheduleDetailsPanel(config, onUpdateConfig)
             }
         }
     }
@@ -490,7 +763,12 @@ private fun TimePickerBox(
             .padding(12.dp)
     ) {
         Text(label, fontSize = 10.sp, letterSpacing = 1.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(formatMinutes(minutes), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 2.dp))
+        Text(
+            formatMinutes(minutes),
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(top = 2.dp)
+        )
     }
 }
 
@@ -500,18 +778,30 @@ private fun SoundLabPanel(
     onUpdate: (StillpointConfig, Boolean) -> Unit,
     onPreview: (ChimeSound) -> Unit
 ) {
+    val context = LocalContext.current
+    val currentDuckEnabled = config.isDuckingEnabled(config.sound)
+
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         shape = RoundedCornerShape(24.dp)
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
             Text("8 Organic Meditation Chimes", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
 
             ChimeSound.entries.chunked(2).forEach { rowItems ->
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     rowItems.forEach { sound ->
                         val selected = config.sound == sound
+                        val duckingThis = config.isDuckingEnabled(sound)
                         Card(
                             modifier = Modifier
                                 .weight(1f)
@@ -530,8 +820,32 @@ private fun SoundLabPanel(
                             shape = RoundedCornerShape(16.dp)
                         ) {
                             Column(modifier = Modifier.padding(12.dp)) {
-                                Text(sound.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(sound.badge, fontSize = 10.sp, color = MaterialTheme.colorScheme.tertiary, fontWeight = FontWeight.Medium)
+                                Text(
+                                    sound.title,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        sound.badge,
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.tertiary,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    if (duckingThis) {
+                                        Text(
+                                            "· Soft Duck",
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.secondary,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
                                 Text(
                                     sound.subtitle,
                                     fontSize = 11.sp,
@@ -548,6 +862,26 @@ private fun SoundLabPanel(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
+            // Per-Chime Audio Ducking Toggle
+            ToggleRow(
+                title = "Soft Duck for ${config.sound.title}",
+                subtitle = if (currentDuckEnabled) {
+                    "Gently lowers active music/podcasts and layers this chime over them."
+                } else {
+                    "Pauses music/podcasts cleanly during this chime, then resumes."
+                },
+                checked = currentDuckEnabled
+            ) { enabled ->
+                val updatedSet = if (enabled) {
+                    config.duckingSounds + config.sound.id
+                } else {
+                    config.duckingSounds - config.sound.id
+                }
+                onUpdate(config.copy(duckingSounds = updatedSet), false)
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
             // Volume
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Master Chime Volume", fontSize = 13.sp, fontWeight = FontWeight.Medium)
@@ -559,7 +893,11 @@ private fun SoundLabPanel(
                 valueRange = 0.1f..1.0f
             )
             Text(
-                "Temporarily shifts phone volume to this level (even if muted), pauses media, chimes, then restores your volume.",
+                if (currentDuckEnabled) {
+                    "When idle/muted, shifts to Master Volume and restores. When media is playing, ducks softly at your current volume."
+                } else {
+                    "Temporarily shifts phone volume to this level (even if muted), pauses media, chimes, then restores your volume."
+                },
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -567,7 +905,11 @@ private fun SoundLabPanel(
             // Decay
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Resonance Decay", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                Text("${String.format(Locale.US, "%.1f", config.decaySeconds)}s", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "${String.format(Locale.US, "%.1f", config.decaySeconds)}s",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
             Slider(
                 value = config.decaySeconds,
@@ -575,14 +917,247 @@ private fun SoundLabPanel(
                 valueRange = 2.5f..11.0f
             )
 
+            ToggleRow(
+                title = "Silent Haptic \"Pocket Pulse\"",
+                subtitle = "Tapered vibration-only cue for meetings and lectures (respects Calls & DND)",
+                checked = config.hapticOnlyMode
+            ) { checked ->
+                onUpdate(config.copy(hapticOnlyMode = checked), false)
+                if (checked) {
+                    HapticPulse.playPocketPulse(context, doubleEcho = config.doubleChime, respectCalls = false)
+                }
+            }
+            ToggleRow(
+                title = "Galaxy Watch / Wrist Haptic",
+                subtitle = "Bridges a distinct bell-echo vibration pattern to your smartwatch on each chime",
+                checked = config.watchHapticEnabled
+            ) { checked ->
+                onUpdate(config.copy(watchHapticEnabled = checked), false)
+            }
+            if (config.watchHapticEnabled) {
+                OutlinedButton(
+                    onClick = {
+                        val prompt = if (config.promptCardsEnabled) config.nextPromptAndIndex().first else null
+                        ChimeAlarmReceiver.postMindfulnessNotification(
+                            context = context,
+                            config = config,
+                            promptText = prompt,
+                            forceWatchHaptic = true
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Default.Watch, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Test Wrist Pulse on Watch", fontSize = 12.sp)
+                }
+                Text(
+                    "Tip: In the Galaxy Wearable app → Watch settings → Notifications → App notifications, make sure Oasis 無為 is turned ON.",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             ToggleRow("Soft Fade-In", "Gentle attack that never startles", config.softAttack) {
                 onUpdate(config.copy(softAttack = it), false)
             }
             ToggleRow("Double Chime", "Soft second echo 2.5 seconds later", config.doubleChime) {
                 onUpdate(config.copy(doubleChime = it), false)
             }
-            ToggleRow("Breath Cue Notification", "Shows a calm Wu Wei exhale reminder", config.breathCue) {
+            ToggleRow("Breath Cue Notification", "Shows a calm Wu Wei reminder on your lock screen", config.breathCue) {
                 onUpdate(config.copy(breathCue = it), false)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PromptsAndBreathPanel(
+    config: StillpointConfig,
+    onUpdate: (StillpointConfig, Boolean) -> Unit,
+    onPreviewPrompt: (String) -> Unit,
+    onOpenPacer: () -> Unit
+) {
+    var newPromptText by remember { mutableStateOf("") }
+    var editingIndex by remember { mutableStateOf<Int?>(null) }
+    var editingText by remember { mutableStateOf("") }
+
+    editingIndex?.let { idx ->
+        AlertDialog(
+            onDismissRequest = { editingIndex = null },
+            title = { Text("Edit Personal Prompt", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                OutlinedTextField(
+                    value = editingText,
+                    onValueChange = { editingText = it },
+                    singleLine = false,
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val trimmed = editingText.trim()
+                    if (trimmed.isNotEmpty() && idx in config.personalPrompts.indices) {
+                        val updated = config.personalPrompts.toMutableList().apply { set(idx, trimmed) }
+                        onUpdate(config.copy(personalPrompts = updated), false)
+                    }
+                    editingIndex = null
+                }) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingIndex = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        shape = RoundedCornerShape(24.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("Personal Prompt Deck", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+
+            ToggleRow(
+                title = "Rotating Prompt Cards",
+                subtitle = "Display a single line of ink calligraphy on washi paper when Oasis chimes",
+                checked = config.promptCardsEnabled
+            ) {
+                onUpdate(config.copy(promptCardsEnabled = it), false)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val (nextPrompt, nextIdx) = config.nextPromptAndIndex()
+                        onUpdate(config.copy(lastPromptIndex = nextIdx), false)
+                        onPreviewPrompt(nextPrompt)
+                    },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text("Preview Card", fontSize = 12.sp)
+                }
+                FilledTonalButton(
+                    onClick = onOpenPacer,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Default.Air, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Open 2:1 Pacer", fontSize = 12.sp)
+                }
+            }
+
+            // Add new prompt
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = newPromptText,
+                    onValueChange = { newPromptText = it },
+                    placeholder = { Text("Add a grounding reminder...", fontSize = 13.sp) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp)
+                )
+                FilledTonalIconButton(
+                    onClick = {
+                        val trimmed = newPromptText.trim()
+                        if (trimmed.isNotEmpty()) {
+                            onUpdate(config.copy(personalPrompts = config.personalPrompts + trimmed), false)
+                            newPromptText = ""
+                        }
+                    }
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "Add Prompt")
+                }
+            }
+
+            // Editable deck list
+            config.personalPrompts.forEachIndexed { idx, prompt ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable {
+                            editingIndex = idx
+                            editingText = prompt
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = prompt,
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 13.sp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp)
+                    )
+                    if (config.personalPrompts.size > 1) {
+                        IconButton(
+                            onClick = {
+                                val updated = config.personalPrompts.filterIndexed { i, _ -> i != idx }
+                                onUpdate(config.copy(personalPrompts = updated), false)
+                            },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = "Remove Prompt",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            TextButton(
+                onClick = {
+                    onUpdate(config.copy(personalPrompts = DEFAULT_PERSONAL_PROMPTS, lastPromptIndex = -1), false)
+                }
+            ) {
+                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Restore Default Deck", fontSize = 12.sp)
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+            Text("Ensō 2:1 Breath Pacer", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+
+            ToggleRow(
+                title = "Subtle Breath Audio Cues",
+                subtitle = "Soft higher harmonic on inhale, lower resonant bowl tone on long exhale",
+                checked = config.breathPacerAudio
+            ) {
+                onUpdate(config.copy(breathPacerAudio = it), false)
+            }
+
+            ToggleRow(
+                title = "Open Pacer on App Launch",
+                subtitle = "Begin with a calm 2:1 Ensō breath whenever you open Oasis",
+                checked = config.autoOpenPacer
+            ) {
+                onUpdate(config.copy(autoOpenPacer = it), false)
             }
         }
     }
@@ -598,7 +1173,12 @@ private fun RandomnessPanel(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         shape = RoundedCornerShape(24.dp)
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Average Spacing", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                 Text("${config.avgIntervalMin} min", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.tertiary)
@@ -612,9 +1192,11 @@ private fun RandomnessPanel(
             RandomMode.entries.forEach { mode ->
                 val selected = config.randomMode == mode
                 Card(
-                    modifier = Modifier.fillMaxWidth().clickable {
-                        onUpdate(config.copy(randomMode = mode), true)
-                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            onUpdate(config.copy(randomMode = mode), true)
+                        },
                     colors = CardDefaults.cardColors(
                         containerColor = if (selected) MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f)
                         else MaterialTheme.colorScheme.surfaceVariant
@@ -626,7 +1208,9 @@ private fun RandomnessPanel(
                     shape = RoundedCornerShape(16.dp)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -634,7 +1218,12 @@ private fun RandomnessPanel(
                             Text(mode.title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                             Text(mode.desc, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Text(mode.badge, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.tertiary)
+                        Text(
+                            mode.badge,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
                     }
                 }
             }
@@ -663,7 +1252,12 @@ private fun ScheduleDetailsPanel(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         shape = RoundedCornerShape(24.dp)
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             Text("Active Days", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 dayPairs.forEach { (dayConst, letter) ->
@@ -672,7 +1266,10 @@ private fun ScheduleDetailsPanel(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(CircleShape)
-                            .background(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
+                            .background(
+                                if (active) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceVariant
+                            )
                             .clickable {
                                 val next = if (active) config.activeDays - dayConst else config.activeDays + dayConst
                                 onUpdate(config.copy(activeDays = next), true)
@@ -681,7 +1278,8 @@ private fun ScheduleDetailsPanel(
                     ) {
                         Text(
                             text = letter,
-                            color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (active) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 13.sp
                         )
@@ -698,7 +1296,11 @@ private fun ScheduleDetailsPanel(
             ) {
                 Column {
                     Text("Quiet Blocks", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                    Text("Silence chimes during recurring meetings or rest", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        "Silence chimes during recurring meetings or rest",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
                 FilledTonalIconButton(onClick = {
                     val newBlock = QuietBlock(
@@ -727,7 +1329,9 @@ private fun ScheduleDetailsPanel(
                     Checkbox(
                         checked = qb.enabled,
                         onCheckedChange = { checked ->
-                            val updated = config.quietBlocks.map { if (it.id == qb.id) it.copy(enabled = checked) else it }
+                            val updated = config.quietBlocks.map {
+                                if (it.id == qb.id) it.copy(enabled = checked) else it
+                            }
                             onUpdate(config.copy(quietBlocks = updated), true)
                         }
                     )
@@ -740,10 +1344,18 @@ private fun ScheduleDetailsPanel(
                                 color = MaterialTheme.colorScheme.tertiary,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.clickable {
-                                    TimePickerDialog(context, { _, h, m ->
-                                        val updated = config.quietBlocks.map { if (it.id == qb.id) it.copy(startMin = h * 60 + m) else it }
-                                        onUpdate(config.copy(quietBlocks = updated), true)
-                                    }, qb.startMin / 60, qb.startMin % 60, false).show()
+                                    TimePickerDialog(
+                                        context,
+                                        { _, h, m ->
+                                            val updated = config.quietBlocks.map {
+                                                if (it.id == qb.id) it.copy(startMin = h * 60 + m) else it
+                                            }
+                                            onUpdate(config.copy(quietBlocks = updated), true)
+                                        },
+                                        qb.startMin / 60,
+                                        qb.startMin % 60,
+                                        false
+                                    ).show()
                                 }
                             )
                             Text("to", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -753,10 +1365,18 @@ private fun ScheduleDetailsPanel(
                                 color = MaterialTheme.colorScheme.tertiary,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.clickable {
-                                    TimePickerDialog(context, { _, h, m ->
-                                        val updated = config.quietBlocks.map { if (it.id == qb.id) it.copy(endMin = h * 60 + m) else it }
-                                        onUpdate(config.copy(quietBlocks = updated), true)
-                                    }, qb.endMin / 60, qb.endMin % 60, false).show()
+                                    TimePickerDialog(
+                                        context,
+                                        { _, h, m ->
+                                            val updated = config.quietBlocks.map {
+                                                if (it.id == qb.id) it.copy(endMin = h * 60 + m) else it
+                                            }
+                                            onUpdate(config.copy(quietBlocks = updated), true)
+                                        },
+                                        qb.endMin / 60,
+                                        qb.endMin % 60,
+                                        false
+                                    ).show()
                                 }
                             )
                         }
@@ -773,7 +1393,7 @@ private fun ScheduleDetailsPanel(
 
             ToggleRow(
                 title = "Respect Do Not Disturb",
-                subtitle = "Silences chimes during DND (Vibrate & muted Media still chime at Master Volume)",
+                subtitle = "Silences chimes & Pocket Pulse during DND (Vibrate & muted Media still chime at Master Volume)",
                 checked = config.respectDnd
             ) {
                 onUpdate(config.copy(respectDnd = it), false)
@@ -783,13 +1403,24 @@ private fun ScheduleDetailsPanel(
 }
 
 @Composable
-private fun ToggleRow(title: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+private fun ToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp)
+        ) {
             Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             Text(subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

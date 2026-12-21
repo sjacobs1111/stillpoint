@@ -7,6 +7,7 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import com.stillpoint.wuwei.model.ChimeSound
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.min
@@ -16,6 +17,8 @@ import kotlin.math.sin
 object ChimeSynthesizer {
     private const val SAMPLE_RATE = 44100
     private val playbackLock = Any()
+    private val breathLock = Any()
+    private val activeBreathTrack = AtomicReference<AudioTrack?>(null)
 
     private data class Partial(
         val freq: Double,
@@ -28,9 +31,12 @@ object ChimeSynthesizer {
     /**
      * Plays the chime at the app's Master Volume:
      * 1. Skips cleanly if user is in an active phone/video call (when respectCalls = true).
-     * 2. Requests AUDIOFOCUS_GAIN_TRANSIENT so active music/podcasts pause cleanly.
-     * 3. Saves current Media volume, shifts silently to Master Volume (even if muted), plays chime.
-     * 4. Restores exact previous Media volume in finally{}, then releases focus so media resumes.
+     * 2. Requests either AUDIOFOCUS_GAIN_TRANSIENT (pause & resume) or
+     *    AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK (soft duck / layer over media).
+     * 3. When pausing (or when no audible media is playing), saves current Media volume,
+     *    shifts silently to Master Volume (even if muted), plays chime, and restores exact
+     *    prior volume in finally{}. When ducking active audible media, leaves Media volume
+     *    untouched so the ducked track does not jump in loudness.
      */
     fun playWithMasterVolume(
         context: Context,
@@ -39,7 +45,8 @@ object ChimeSynthesizer {
         decaySeconds: Float,
         softAttack: Boolean,
         doubleChime: Boolean,
-        respectCalls: Boolean = true
+        respectCalls: Boolean = true,
+        duckMedia: Boolean = false
     ) {
         synchronized(playbackLock) {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -60,43 +67,58 @@ object ChimeSynthesizer {
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                 .build()
 
-            val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            val wasMusicActive = am.isMusicActive
+            val originalVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val shouldDuckActiveMedia = duckMedia && wasMusicActive && originalVolume > 0
+
+            val focusGainType = if (shouldDuckActiveMedia) {
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+            } else {
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+            }
+
+            val focusRequest = AudioFocusRequest.Builder(focusGainType)
                 .setAudioAttributes(audioAttributes)
                 .setAcceptsDelayedFocusGain(false)
                 .setWillPauseWhenDucked(false)
                 .build()
 
-            val wasMusicActive = am.isMusicActive
             am.requestAudioFocus(focusRequest)
 
-            // Let Spotify / Pocket Casts / YouTube finish fading into pause before shifting volume
+            // Let Spotify / Pocket Casts / YouTube finish fading into pause or duck
             if (wasMusicActive) {
                 try {
-                    Thread.sleep(220L)
+                    Thread.sleep(if (shouldDuckActiveMedia) 140L else 220L)
                 } catch (_: InterruptedException) {}
             }
 
-            val originalVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
             val maxVolume = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
             val targetVolume = (masterVolume.coerceIn(0.05f, 1.0f) * maxVolume)
                 .roundToInt()
                 .coerceIn(1, maxVolume)
 
+            val shouldShiftVolume = !shouldDuckActiveMedia
+
             try {
-                // Shift Media volume silently (flag 0 = no on-screen popup)
-                am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVolume, 0)
+                if (shouldShiftVolume) {
+                    // Shift Media volume silently (flag 0 = no on-screen popup)
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVolume, 0)
+                }
                 playPcmBlocking(
                     audioAttributes = audioAttributes,
                     sound = sound,
                     decaySeconds = decaySeconds,
                     softAttack = softAttack,
-                    doubleChime = doubleChime
+                    doubleChime = doubleChime,
+                    gainScale = if (shouldDuckActiveMedia) 0.72 else 0.60
                 )
             } finally {
-                // Always restore exact prior Media volume BEFORE resuming paused music
-                try {
-                    am.setStreamVolume(AudioManager.STREAM_MUSIC, originalVolume, 0)
-                } catch (_: Exception) {}
+                if (shouldShiftVolume) {
+                    // Always restore exact prior Media volume BEFORE resuming paused music
+                    try {
+                        am.setStreamVolume(AudioManager.STREAM_MUSIC, originalVolume, 0)
+                    } catch (_: Exception) {}
+                }
 
                 if (wasMusicActive) {
                     try {
@@ -111,12 +133,168 @@ object ChimeSynthesizer {
         }
     }
 
+    /**
+     * Synthesizes a subtle, non-intrusive audio cue for the Ensō 2:1 Breath Pacer:
+     * - Inhale: soft higher harmonic shimmer (528 Hz + 792 Hz)
+     * - Exhale: warm lower resonant singing-bowl tone (174 Hz + gentle beating)
+     */
+    fun playBreathPhaseCue(
+        context: Context,
+        isInhale: Boolean,
+        masterVolume: Float,
+        phaseDurationSec: Int
+    ) {
+        stopBreathCue()
+
+        synchronized(breathLock) {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val mode = am.mode
+            if (mode == AudioManager.MODE_IN_CALL ||
+                mode == AudioManager.MODE_IN_COMMUNICATION ||
+                mode == AudioManager.MODE_RINGTONE
+            ) {
+                return
+            }
+
+            val totalSec = if (isInhale) {
+                min(phaseDurationSec * 0.78, 2.6)
+            } else {
+                min(phaseDurationSec * 0.80, 5.2)
+            }
+            val numSamples = (totalSec * SAMPLE_RATE).toInt().coerceAtLeast(1)
+            val buffer = DoubleArray(numSamples)
+
+            val partials = if (isInhale) {
+                listOf(
+                    Partial(528.0, 0.0, 0.34, totalSec * 0.92, 0.32),
+                    Partial(792.0, 0.04, 0.16, totalSec * 0.78, 0.36),
+                    Partial(1056.0, 0.08, 0.05, totalSec * 0.55, 0.30)
+                )
+            } else {
+                listOf(
+                    Partial(174.0, 0.0, 0.48, totalSec * 0.95, 0.28),
+                    Partial(175.15, 0.0, 0.36, totalSec * 0.92, 0.30),
+                    Partial(348.0, 0.02, 0.14, totalSec * 0.65, 0.25),
+                    Partial(522.0, 0.04, 0.04, totalSec * 0.40, 0.22)
+                )
+            }
+
+            for (p in partials) {
+                val startSample = (p.delaySec * SAMPLE_RATE).toInt()
+                val endSample = min(numSamples, startSample + (p.decaySec * SAMPLE_RATE).toInt())
+                val attSamples = (p.attackSec * SAMPLE_RATE).toInt().coerceAtLeast(1)
+                val tau = (p.decaySec / 4.8).coerceAtLeast(0.15)
+                val omega = 2.0 * PI * p.freq / SAMPLE_RATE
+
+                for (i in startSample until endSample) {
+                    val localIdx = i - startSample
+                    val t = localIdx.toDouble() / SAMPLE_RATE
+                    val env = if (localIdx < attSamples) {
+                        localIdx.toDouble() / attSamples
+                    } else {
+                        exp(-(t - p.attackSec) / tau)
+                    }
+                    buffer[i] += sin(omega * localIdx) * env * p.amp
+                }
+            }
+
+            val cutoffHz = if (isInhale) 2200.0 else 1350.0
+            val rc = 1.0 / (2.0 * PI * cutoffHz)
+            val dt = 1.0 / SAMPLE_RATE
+            val alpha = dt / (rc + dt)
+            var prev = 0.0
+            val gain = (0.38 * masterVolume.coerceIn(0.25f, 1.0f)).coerceIn(0.14, 0.42)
+            val pcm = ShortArray(numSamples)
+
+            // Smooth 40ms tail fade-out to prevent any click
+            val fadeSamples = min(numSamples, (0.04 * SAMPLE_RATE).toInt())
+            for (i in 0 until numSamples) {
+                val filtered = prev + alpha * (buffer[i] - prev)
+                prev = filtered
+                val tailFade = if (i >= numSamples - fadeSamples) {
+                    (numSamples - i).toDouble() / fadeSamples
+                } else {
+                    1.0
+                }
+                val scaled = (filtered * gain * tailFade).coerceIn(-0.95, 0.95)
+                pcm[i] = (scaled * Short.MAX_VALUE).toInt().toShort()
+            }
+
+            val audioAttributes = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build()
+
+            val format = AudioFormat.Builder()
+                .setSampleRate(SAMPLE_RATE)
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .build()
+
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(audioAttributes)
+                .setAudioFormat(format)
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .setBufferSizeInBytes(pcm.size * 2)
+                .build()
+
+            activeBreathTrack.set(track)
+
+            val originalVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val maxVolume = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val shiftedFromMute = originalVolume == 0 && !am.isMusicActive
+            val targetVol = (masterVolume.coerceIn(0.15f, 1.0f) * maxVolume * 0.7f)
+                .roundToInt()
+                .coerceIn(1, maxVolume)
+
+            try {
+                if (shiftedFromMute) {
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                }
+                track.write(pcm, 0, pcm.size)
+                track.play()
+                val sleepMs = (totalSec * 1000).toLong()
+                var elapsed = 0L
+                while (elapsed < sleepMs && activeBreathTrack.get() === track) {
+                    val step = min(80L, sleepMs - elapsed)
+                    Thread.sleep(step)
+                    elapsed += step
+                }
+            } catch (_: Exception) {
+                // Stopped early or interrupted
+            } finally {
+                activeBreathTrack.compareAndSet(track, null)
+                try {
+                    track.stop()
+                } catch (_: Exception) {}
+                try {
+                    track.release()
+                } catch (_: Exception) {}
+                if (shiftedFromMute) {
+                    try {
+                        am.setStreamVolume(AudioManager.STREAM_MUSIC, originalVolume, 0)
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+    }
+
+    fun stopBreathCue() {
+        val existing = activeBreathTrack.getAndSet(null)
+        if (existing != null) {
+            try {
+                existing.stop()
+            } catch (_: Exception) {}
+        }
+    }
+
     private fun playPcmBlocking(
         audioAttributes: AudioAttributes,
         sound: ChimeSound,
         decaySeconds: Float,
         softAttack: Boolean,
-        doubleChime: Boolean
+        doubleChime: Boolean,
+        gainScale: Double = 0.60
     ) {
         val decay = decaySeconds.toDouble().coerceIn(2.5, 11.0)
         val attack = if (softAttack) 0.075 else 0.012
@@ -161,13 +339,12 @@ object ChimeSynthesizer {
         val dt = 1.0 / SAMPLE_RATE
         val alpha = dt / (rc + dt)
         var prev = 0.0
-        val gain = 0.60 // Full clean dynamic range; hardware Media volume sets Master loudness
         val pcm = ShortArray(numSamples)
 
         for (i in 0 until numSamples) {
             val filtered = prev + alpha * (buffer[i] - prev)
             prev = filtered
-            val scaled = (filtered * gain).coerceIn(-0.98, 0.98)
+            val scaled = (filtered * gainScale).coerceIn(-0.98, 0.98)
             pcm[i] = (scaled * Short.MAX_VALUE).toInt().toShort()
         }
 

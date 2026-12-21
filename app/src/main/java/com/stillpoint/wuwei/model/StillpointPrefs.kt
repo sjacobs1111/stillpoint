@@ -39,6 +39,58 @@ data class QuietBlock(
     val enabled: Boolean
 )
 
+data class ThresholdDoorway(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val cue: String,
+    val defaultSeconds: Int
+)
+
+val DEFAULT_THRESHOLD_DOORWAYS = listOf(
+    ThresholdDoorway(
+        id = "difficult_conv",
+        title = "Difficult Conversation",
+        subtitle = "Center & blend",
+        cue = "Drop into your hara. Blend with the energy rather than colliding.",
+        defaultSeconds = 25
+    ),
+    ThresholdDoorway(
+        id = "transition_off_work",
+        title = "Transition Off Work",
+        subtitle = "Set down the armor",
+        cue = "Refuse the phantom commute. Arrive fully in the room you are in.",
+        defaultSeconds = 30
+    ),
+    ThresholdDoorway(
+        id = "before_speaking",
+        title = "Before Speaking",
+        subtitle = "Unhurried presence",
+        cue = "Settle your posture. Pause one full exhale after every period.",
+        defaultSeconds = 20
+    ),
+    ThresholdDoorway(
+        id = "discharge_tension",
+        title = "Shake Off Tension",
+        subtitle = "Complete the cycle",
+        cue = "Drop your shoulders, soften your jaw, and let the long exhale clear the room.",
+        defaultSeconds = 25
+    )
+)
+
+val DEFAULT_PERSONAL_PROMPTS = listOf(
+    "Drop into your hara.",
+    "Soften into panoramic gaze.",
+    "Refuse emotional contagion.",
+    "Pause one exhale after the period.",
+    "Exhale twice as long as you inhale.",
+    "Move within a world of motion.",
+    "Confidence is somatic—settle the breath.",
+    "Release the narrative of stress.",
+    "Observe rumination without wrestling it.",
+    "Refuse the phantom commute."
+)
+
 data class StillpointConfig(
     val enabled: Boolean = true,
     val darkMode: Boolean = false,
@@ -62,8 +114,27 @@ data class StillpointConfig(
     ),
     val respectDnd: Boolean = true,
     val pausedUntilMillis: Long = 0L,
-    val nextChimeAtMillis: Long = 0L
-)
+    val nextChimeAtMillis: Long = 0L,
+    // New Oasis features
+    val hapticOnlyMode: Boolean = false,
+    val duckingSounds: Set<String> = emptySet(),
+    val promptCardsEnabled: Boolean = true,
+    val personalPrompts: List<String> = DEFAULT_PERSONAL_PROMPTS,
+    val lastPromptIndex: Int = -1,
+    val breathInhaleSec: Int = 4,
+    val breathPacerAudio: Boolean = true,
+    val autoOpenPacer: Boolean = false,
+    val thresholdDurationSec: Int = 25,
+    val watchHapticEnabled: Boolean = true
+) {
+    fun isDuckingEnabled(chime: ChimeSound = sound): Boolean = duckingSounds.contains(chime.id)
+
+    fun nextPromptAndIndex(): Pair<String, Int> {
+        val deck = personalPrompts.filter { it.isNotBlank() }.ifEmpty { DEFAULT_PERSONAL_PROMPTS }
+        val nextIdx = (lastPromptIndex + 1).mod(deck.size)
+        return deck[nextIdx] to nextIdx
+    }
+}
 
 object StillpointPrefs {
     private const val PREFS_NAME = "stillpoint_wuwei_prefs"
@@ -80,6 +151,19 @@ object StillpointPrefs {
             parseQuietBlocks(quietJson)
         } else {
             StillpointConfig().quietBlocks
+        }
+
+        val duckingStr = sp.getString("ducking_sounds", "") ?: ""
+        val duckingSounds = duckingStr.split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+
+        val promptsJson = sp.getString("personal_prompts", null)
+        val personalPrompts = if (promptsJson != null) {
+            parseStringList(promptsJson).ifEmpty { DEFAULT_PERSONAL_PROMPTS }
+        } else {
+            DEFAULT_PERSONAL_PROMPTS
         }
 
         return StillpointConfig(
@@ -100,7 +184,17 @@ object StillpointPrefs {
             quietBlocks = quietBlocks,
             respectDnd = sp.getBoolean("respect_dnd", true),
             pausedUntilMillis = sp.getLong("paused_until", 0L),
-            nextChimeAtMillis = sp.getLong("next_chime_at", 0L)
+            nextChimeAtMillis = sp.getLong("next_chime_at", 0L),
+            hapticOnlyMode = sp.getBoolean("haptic_only_mode", false),
+            duckingSounds = duckingSounds,
+            promptCardsEnabled = sp.getBoolean("prompt_cards_enabled", true),
+            personalPrompts = personalPrompts,
+            lastPromptIndex = sp.getInt("last_prompt_index", -1),
+            breathInhaleSec = sp.getInt("breath_inhale_sec", 4).coerceIn(3, 6),
+            breathPacerAudio = sp.getBoolean("breath_pacer_audio", true),
+            autoOpenPacer = sp.getBoolean("auto_open_pacer", false),
+            thresholdDurationSec = sp.getInt("threshold_duration_sec", 25).coerceIn(20, 30),
+            watchHapticEnabled = sp.getBoolean("watch_haptic_enabled", true)
         )
     }
 
@@ -125,6 +219,16 @@ object StillpointPrefs {
             .putBoolean("respect_dnd", config.respectDnd)
             .putLong("paused_until", config.pausedUntilMillis)
             .putLong("next_chime_at", config.nextChimeAtMillis)
+            .putBoolean("haptic_only_mode", config.hapticOnlyMode)
+            .putString("ducking_sounds", config.duckingSounds.sorted().joinToString(","))
+            .putBoolean("prompt_cards_enabled", config.promptCardsEnabled)
+            .putString("personal_prompts", serializeStringList(config.personalPrompts))
+            .putInt("last_prompt_index", config.lastPromptIndex)
+            .putInt("breath_inhale_sec", config.breathInhaleSec)
+            .putBoolean("breath_pacer_audio", config.breathPacerAudio)
+            .putBoolean("auto_open_pacer", config.autoOpenPacer)
+            .putInt("threshold_duration_sec", config.thresholdDurationSec)
+            .putBoolean("watch_haptic_enabled", config.watchHapticEnabled)
             .apply()
     }
 
@@ -154,6 +258,23 @@ object StillpointPrefs {
                     endMin = o.optInt("endMin", 13 * 60),
                     enabled = o.optBoolean("enabled", false)
                 )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun serializeStringList(items: List<String>): String {
+        val arr = JSONArray()
+        items.forEach { arr.put(it) }
+        return arr.toString()
+    }
+
+    private fun parseStringList(raw: String): List<String> {
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                arr.optString(i, "").trim().takeIf { it.isNotEmpty() }
             }
         } catch (_: Exception) {
             emptyList()
