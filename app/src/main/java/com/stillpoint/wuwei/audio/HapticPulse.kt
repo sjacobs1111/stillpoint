@@ -8,8 +8,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 
 /**
- * Silent Haptic "Pocket Pulse" — a gentle tapered vibration (brief initial tap
- * followed by a slow resonant fade) designed for meetings, lectures, and quiet spaces.
+ * Silent Haptic "Pocket Pulse" and custom vibration preview helper.
  */
 object HapticPulse {
 
@@ -25,47 +24,52 @@ object HapticPulse {
 
         val effect = if (vibrator.hasAmplitudeControl()) {
             if (doubleEcho) {
-                // Initial tap -> brief breath -> tapered slow fade -> quiet pause -> softer second echo
                 val timings = longArrayOf(
-                    0L, 55L, 110L, 90L, 110L, 130L, 150L, 170L,
-                    750L, 45L, 95L, 95L, 120L, 140L
+                    0L, 180L, 180L, 110L, 180L, 70L, 180L, 45L,
+                    550L, 120L, 160L, 65L
                 )
                 val amplitudes = intArrayOf(
-                    0, 165, 0, 125, 90, 58, 34, 16,
-                    0, 115, 0, 75, 42, 18
+                    0, 220, 0, 160, 0, 110, 0, 65,
+                    0, 165, 0, 85
                 )
                 VibrationEffect.createWaveform(timings, amplitudes, -1)
             } else {
-                // Brief tap -> short breath -> gentle tapered decay
-                val timings = longArrayOf(0L, 55L, 110L, 90L, 110L, 130L, 150L, 180L)
-                val amplitudes = intArrayOf(0, 165, 0, 125, 90, 58, 34, 16)
+                val timings = longArrayOf(0L, 220L, 200L, 120L, 200L, 75L, 200L, 45L)
+                val amplitudes = intArrayOf(0, 225, 0, 165, 0, 110, 0, 65)
                 VibrationEffect.createWaveform(timings, amplitudes, -1)
             }
         } else {
-            // Fallback for devices without amplitude modulation
             val timings = if (doubleEcho) {
-                longArrayOf(0L, 55L, 140L, 180L, 650L, 45L, 140L, 110L)
+                longArrayOf(0L, 220L, 200L, 120L, 200L, 75L, 500L, 120L, 180L, 65L)
             } else {
-                longArrayOf(0L, 55L, 140L, 190L)
+                longArrayOf(0L, 220L, 200L, 120L, 200L, 75L, 200L, 45L)
             }
             VibrationEffect.createWaveform(timings, -1)
         }
 
         try {
             vibrator.vibrate(effect)
-        } catch (_: Exception) {
-            // Ignore vibration failures on restricted hardware
-        }
+        } catch (_: Exception) {}
     }
 
-    fun playGentleTick(context: Context) {
+    fun playPattern(context: Context, pattern: LongArray) {
+        if (pattern.size < 2) return
         val vibrator = getVibrator(context) ?: return
         if (!vibrator.hasVibrator()) return
         try {
+            vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
+        } catch (_: Exception) {}
+    }
+
+    fun playGentleTick(context: Context, durationMs: Long = 35L) {
+        val vibrator = getVibrator(context) ?: return
+        if (!vibrator.hasVibrator()) return
+        try {
+            val clamped = durationMs.coerceIn(25L, 120L)
             val effect = if (vibrator.hasAmplitudeControl()) {
-                VibrationEffect.createOneShot(35L, 70)
+                VibrationEffect.createOneShot(clamped, 110)
             } else {
-                VibrationEffect.createOneShot(35L, VibrationEffect.DEFAULT_AMPLITUDE)
+                VibrationEffect.createOneShot(clamped, VibrationEffect.DEFAULT_AMPLITUDE)
             }
             vibrator.vibrate(effect)
         } catch (_: Exception) {}

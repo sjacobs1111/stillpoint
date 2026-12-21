@@ -31,6 +31,49 @@ enum class RandomMode(val id: String, val title: String, val badge: String, val 
     }
 }
 
+enum class WatchHapticPreset(
+    val id: String,
+    val title: String,
+    val desc: String,
+    val pattern: LongArray
+) {
+    GONG_RIPPLES(
+        id = "gong_ripples",
+        title = "Gong & Ripples",
+        desc = "Big burst, then 4 spaced fading bursts",
+        pattern = longArrayOf(0L, 260L, 260L, 140L, 260L, 90L, 240L, 60L, 220L, 45L)
+    ),
+    DOUBLE_TEMPLE(
+        id = "double_temple",
+        title = "Double Temple",
+        desc = "Two clear, unhurried resonant strikes",
+        pattern = longArrayOf(0L, 240L, 300L, 240L)
+    ),
+    THREE_KNOCKS(
+        id = "three_knocks",
+        title = "Three Slow Knocks",
+        desc = "Evenly spaced mindful doorbell knocks",
+        pattern = longArrayOf(0L, 160L, 320L, 160L, 320L, 160L)
+    ),
+    HEARTBEAT(
+        id = "heartbeat",
+        title = "Quiet Cadence",
+        desc = "Double-beat pulse, pause, double-beat",
+        pattern = longArrayOf(0L, 180L, 180L, 90L, 420L, 180L, 180L, 90L)
+    ),
+    CUSTOM(
+        id = "custom",
+        title = "Custom Tap Pattern",
+        desc = "Your own rhythm recorded by tapping",
+        pattern = longArrayOf(0L, 220L, 240L, 120L, 240L, 70L)
+    );
+
+    companion object {
+        fun fromId(id: String?): WatchHapticPreset =
+            entries.firstOrNull { it.id == id } ?: GONG_RIPPLES
+    }
+}
+
 data class QuietBlock(
     val id: String,
     val label: String,
@@ -115,7 +158,7 @@ data class StillpointConfig(
     val respectDnd: Boolean = true,
     val pausedUntilMillis: Long = 0L,
     val nextChimeAtMillis: Long = 0L,
-    // New Oasis features
+    // Core expanded features
     val hapticOnlyMode: Boolean = false,
     val duckingSounds: Set<String> = emptySet(),
     val promptCardsEnabled: Boolean = true,
@@ -125,9 +168,27 @@ data class StillpointConfig(
     val breathPacerAudio: Boolean = true,
     val autoOpenPacer: Boolean = false,
     val thresholdDurationSec: Int = 25,
-    val watchHapticEnabled: Boolean = true
+    // Galaxy Watch 6 haptic customization
+    val watchHapticEnabled: Boolean = true,
+    val watchHapticPreset: WatchHapticPreset = WatchHapticPreset.GONG_RIPPLES,
+    val customWatchPattern: List<Long> = WatchHapticPreset.CUSTOM.pattern.toList(),
+    val watchChannelVersion: Int = 2,
+    // Live Google Sheets prompt sync
+    val promptSheetUrl: String = "",
+    val autoSyncSheet: Boolean = true,
+    val lastSheetSyncMillis: Long = 0L,
+    val lastSheetSyncStatus: String = ""
 ) {
     fun isDuckingEnabled(chime: ChimeSound = sound): Boolean = duckingSounds.contains(chime.id)
+
+    fun activeWatchPattern(): LongArray {
+        val raw = if (watchHapticPreset == WatchHapticPreset.CUSTOM) {
+            customWatchPattern.toLongArray()
+        } else {
+            watchHapticPreset.pattern
+        }
+        return if (raw.size >= 2) raw else WatchHapticPreset.GONG_RIPPLES.pattern
+    }
 
     fun nextPromptAndIndex(): Pair<String, Int> {
         val deck = personalPrompts.filter { it.isNotBlank() }.ifEmpty { DEFAULT_PERSONAL_PROMPTS }
@@ -166,6 +227,16 @@ object StillpointPrefs {
             DEFAULT_PERSONAL_PROMPTS
         }
 
+        val customPatternStr = sp.getString("custom_watch_pattern", null)
+        val customWatchPattern = if (!customPatternStr.isNullOrBlank()) {
+            customPatternStr.split(",")
+                .mapNotNull { it.trim().toLongOrNull()?.coerceIn(0L, 2000L) }
+                .takeIf { it.size >= 2 }
+                ?: WatchHapticPreset.CUSTOM.pattern.toList()
+        } else {
+            WatchHapticPreset.CUSTOM.pattern.toList()
+        }
+
         return StillpointConfig(
             enabled = sp.getBoolean("enabled", true),
             darkMode = sp.getBoolean("dark_mode", false),
@@ -194,7 +265,16 @@ object StillpointPrefs {
             breathPacerAudio = sp.getBoolean("breath_pacer_audio", true),
             autoOpenPacer = sp.getBoolean("auto_open_pacer", false),
             thresholdDurationSec = sp.getInt("threshold_duration_sec", 25).coerceIn(20, 30),
-            watchHapticEnabled = sp.getBoolean("watch_haptic_enabled", true)
+            watchHapticEnabled = sp.getBoolean("watch_haptic_enabled", true),
+            watchHapticPreset = WatchHapticPreset.fromId(
+                sp.getString("watch_haptic_preset", WatchHapticPreset.GONG_RIPPLES.id)
+            ),
+            customWatchPattern = customWatchPattern,
+            watchChannelVersion = sp.getInt("watch_channel_version", 2).coerceAtLeast(2),
+            promptSheetUrl = sp.getString("prompt_sheet_url", "") ?: "",
+            autoSyncSheet = sp.getBoolean("auto_sync_sheet", true),
+            lastSheetSyncMillis = sp.getLong("last_sheet_sync_millis", 0L),
+            lastSheetSyncStatus = sp.getString("last_sheet_sync_status", "") ?: ""
         )
     }
 
@@ -229,6 +309,13 @@ object StillpointPrefs {
             .putBoolean("auto_open_pacer", config.autoOpenPacer)
             .putInt("threshold_duration_sec", config.thresholdDurationSec)
             .putBoolean("watch_haptic_enabled", config.watchHapticEnabled)
+            .putString("watch_haptic_preset", config.watchHapticPreset.id)
+            .putString("custom_watch_pattern", config.customWatchPattern.joinToString(","))
+            .putInt("watch_channel_version", config.watchChannelVersion)
+            .putString("prompt_sheet_url", config.promptSheetUrl)
+            .putBoolean("auto_sync_sheet", config.autoSyncSheet)
+            .putLong("last_sheet_sync_millis", config.lastSheetSyncMillis)
+            .putString("last_sheet_sync_status", config.lastSheetSyncStatus)
             .apply()
     }
 

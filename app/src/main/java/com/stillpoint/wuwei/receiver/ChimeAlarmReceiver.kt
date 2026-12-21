@@ -18,17 +18,15 @@ import com.stillpoint.wuwei.audio.HapticPulse
 import com.stillpoint.wuwei.model.StillpointConfig
 import com.stillpoint.wuwei.model.StillpointPrefs
 import com.stillpoint.wuwei.schedule.ChimeScheduler
+import com.stillpoint.wuwei.sync.SheetPromptSync
 import kotlin.concurrent.thread
 
 class ChimeAlarmReceiver : BroadcastReceiver() {
 
     companion object {
         const val CHANNEL_ID = "oasis_chime_channel"
-        const val CHANNEL_WATCH_HAPTIC_ID = "oasis_watch_haptic_channel"
+        private const val WATCH_CHANNEL_PREFIX = "oasis_watch_haptic_v"
         private const val NOTIFICATION_ID = 10801
-
-        // Distinct bell-strike + two fading echoes cadence for Wear OS / Galaxy Watch 6
-        val WATCH_VIBRATION_PATTERN = longArrayOf(0L, 120L, 180L, 70L, 140L, 45L)
 
         private val FALLBACK_BREATH_CUES = listOf(
             "Wu Wei — Drop your shoulders and let the exhale last twice as long as the inhale.",
@@ -36,6 +34,29 @@ class ChimeAlarmReceiver : BroadcastReceiver() {
             "One unhurried breath — Inhale gently… exhale twice as long.",
             "Soften & notice — Rest in the quiet space between thoughts."
         )
+
+        fun watchChannelId(version: Int): String = "${WATCH_CHANNEL_PREFIX}${version.coerceAtLeast(2)}"
+
+        /**
+         * Deletes old watch haptic channels so Android & Galaxy Watch 6 stay clean
+         * and immediately apply the newly selected or tap-recorded vibration pattern.
+         */
+        fun cleanupOldWatchChannels(context: Context, keepVersion: Int) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val keepId = watchChannelId(keepVersion)
+            nm.notificationChannels
+                .map { it.id }
+                .filter { it.startsWith(WATCH_CHANNEL_PREFIX) && it != keepId }
+                .forEach { oldId ->
+                    try {
+                        nm.deleteNotificationChannel(oldId)
+                    } catch (_: Exception) {}
+                }
+            // Also retire legacy v1 channel if present
+            try {
+                nm.deleteNotificationChannel("oasis_watch_haptic_channel")
+            } catch (_: Exception) {}
+        }
 
         fun postMindfulnessNotification(
             context: Context,
@@ -52,18 +73,24 @@ class ChimeAlarmReceiver : BroadcastReceiver() {
 
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val useWatchHaptic = config.watchHapticEnabled || forceWatchHaptic
-            val targetChannelId = if (useWatchHaptic) CHANNEL_WATCH_HAPTIC_ID else CHANNEL_ID
+            val pattern = config.activeWatchPattern()
+            val targetChannelId = if (useWatchHaptic) {
+                watchChannelId(config.watchChannelVersion)
+            } else {
+                CHANNEL_ID
+            }
 
             if (useWatchHaptic) {
+                cleanupOldWatchChannels(context, config.watchChannelVersion)
                 val watchChannel = NotificationChannel(
-                    CHANNEL_WATCH_HAPTIC_ID,
-                    "Mindfulness Chimes (Watch Haptic)",
+                    targetChannelId,
+                    "Mindfulness Chimes (Watch: ${config.watchHapticPreset.title})",
                     NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
-                    description = "Silent on-screen cue with a distinct wrist vibration for Galaxy Watch / Wear OS"
+                    description = "Distinct wrist vibration pattern bridged to Galaxy Watch / Wear OS"
                     setSound(null, null)
                     enableVibration(true)
-                    vibrationPattern = WATCH_VIBRATION_PATTERN
+                    vibrationPattern = pattern
                 }
                 nm.createNotificationChannel(watchChannel)
             } else {
@@ -97,7 +124,7 @@ class ChimeAlarmReceiver : BroadcastReceiver() {
 
             val displayBody = promptText ?: FALLBACK_BREATH_CUES.random()
             val title = when {
-                forceWatchHaptic -> "Oasis 無為 · Wrist Pulse"
+                forceWatchHaptic -> "Oasis 無為 · ${config.watchHapticPreset.title}"
                 config.hapticOnlyMode -> "Oasis 無為 · Pocket Pulse"
                 else -> "Oasis 無為 · Tap to breathe 2:1"
             }
@@ -117,7 +144,7 @@ class ChimeAlarmReceiver : BroadcastReceiver() {
             if (useWatchHaptic) {
                 builder
                     .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-                    .setVibrate(WATCH_VIBRATION_PATTERN)
+                    .setVibrate(pattern)
                     .setSilent(false)
             } else {
                 builder
@@ -138,10 +165,34 @@ class ChimeAlarmReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Oasis:ChimeWakeLock")
-        wakeLock.acquire(18_000L)
+        wakeLock.acquire(22_000L)
 
         thread(name = "OasisChimeThread") {
             try {
+                // Daily silent sync from Google Sheets (if configured)
+                if (config.autoSyncSheet && config.promptSheetUrl.isNotBlank()) {
+                    val now = System.currentTimeMillis()
+                    if (now - config.lastSheetSyncMillis >= SheetPromptSync.AUTO_SYNC_INTERVAL_MS) {
+                        when (val res = SheetPromptSync.fetchPrompts(config.promptSheetUrl)) {
+                            is SheetPromptSync.SyncResult.Success -> {
+                                config = config.copy(
+                                    personalPrompts = res.prompts,
+                                    lastSheetSyncMillis = now,
+                                    lastSheetSyncStatus = "Synced ${res.prompts.size} prompts"
+                                )
+                                StillpointPrefs.save(context, config)
+                            }
+                            is SheetPromptSync.SyncResult.Error -> {
+                                config = config.copy(
+                                    lastSheetSyncMillis = now,
+                                    lastSheetSyncStatus = res.message
+                                )
+                                StillpointPrefs.save(context, config)
+                            }
+                        }
+                    }
+                }
+
                 val suppressedByDnd = config.respectDnd && isDndActive(context)
                 if (!suppressedByDnd) {
                     val promptText: String? = if (config.promptCardsEnabled) {

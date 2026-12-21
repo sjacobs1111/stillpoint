@@ -9,6 +9,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,6 +23,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -502,6 +506,197 @@ fun ThresholdBellOverlay(
                     ) {
                         Text(if (isFinished) "Step Through" else "End Early")
                     }
+                }
+            }
+        }
+    }
+}
+
+
+/**
+ * Tap-to-record custom vibration pattern builder for Galaxy Watch 6 / Wear OS.
+ * Tap or hold the Ensō pad to compose bursts and pauses; automatically encodes
+ * alternating [waitMs, vibrateMs, ...] starting with 0L.
+ */
+@Composable
+fun TapPatternRecorderDialog(
+    initialPattern: List<Long>,
+    darkMode: Boolean,
+    onSave: (List<Long>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val recorded = remember { mutableStateListOf<Long>() }
+    var isPressing by remember { mutableStateOf(false) }
+    var lastReleaseTime by remember { mutableLongStateOf(0L) }
+    var tapCount by remember { mutableIntStateOf(0) }
+
+    val cardBg = if (darkMode) ZenColors.DarkCard else ZenColors.WashiCard
+    val bronzeColor = if (darkMode) ZenColors.BronzeDark else ZenColors.Bronze
+    val sageColor = if (darkMode) ZenColors.SageDark else ZenColors.Sage
+    val displayPattern = if (recorded.size >= 2) recorded.toList() else initialPattern
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
+            colors = CardDefaults.cardColors(containerColor = cardBg),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            shape = RoundedCornerShape(26.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "Record Watch Pattern",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 16.sp
+                        )
+                        Text(
+                            text = "Tap or hold the circle to compose your rhythm",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Close")
+                    }
+                }
+
+                // Tactile Tap Pad
+                Box(
+                    modifier = Modifier
+                        .size(164.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isPressing) bronzeColor.copy(alpha = 0.28f)
+                            else MaterialTheme.colorScheme.surfaceVariant
+                        )
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onPress = {
+                                    val pressStart = System.currentTimeMillis()
+                                    if (recorded.isEmpty()) {
+                                        recorded.add(0L)
+                                    } else {
+                                        val gap = (pressStart - lastReleaseTime).coerceIn(80L, 1200L)
+                                        recorded.add(gap)
+                                    }
+                                    isPressing = true
+                                    HapticPulse.playGentleTick(context, 45L)
+                                    tryAwaitRelease()
+                                    val pressEnd = System.currentTimeMillis()
+                                    isPressing = false
+                                    lastReleaseTime = pressEnd
+                                    val holdMs = (pressEnd - pressStart).coerceIn(60L, 800L)
+                                    recorded.add(holdMs)
+                                    tapCount++
+                                }
+                            )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        YinYangIcon(size = 38.dp, darkMode = darkMode)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = if (isPressing) "BUZZING..." else "TAP / HOLD",
+                            fontSize = 11.sp,
+                            letterSpacing = 1.6.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isPressing) bronzeColor else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (tapCount > 0) {
+                            Text(
+                                text = "$tapCount burst${if (tapCount == 1) "" else "s"}",
+                                fontSize = 11.sp,
+                                color = sageColor,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+
+                // Compact timeline preview of bursts (odd indices = vibrate duration)
+                val bursts = displayPattern.filterIndexed { idx, _ -> idx % 2 == 1 }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    bursts.take(10).forEach { ms ->
+                        val frac = (ms.toFloat() / 420f).coerceIn(0.22f, 1.0f)
+                        Box(
+                            modifier = Modifier
+                                .width((10 + (frac * 18)).dp)
+                                .fillMaxHeight(frac)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(bronzeColor.copy(alpha = 0.85f))
+                        )
+                    }
+                }
+
+                Text(
+                    text = if (recorded.size >= 2) {
+                        "Ready to save (${bursts.size} burst${if (bursts.size == 1) "" else "s"})."
+                    } else {
+                        "Showing your current saved pattern (${bursts.size} bursts)."
+                    },
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            recorded.clear()
+                            tapCount = 0
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text("Clear", fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            HapticPulse.playPattern(context, displayPattern.toLongArray())
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text("Preview", fontSize = 12.sp)
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        onSave(displayPattern)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text("Save & Use on Watch")
                 }
             }
         }

@@ -6,6 +6,8 @@ import android.app.TimePickerDialog
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -26,6 +28,8 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Spa
 import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -47,12 +51,15 @@ import com.stillpoint.wuwei.model.QuietBlock
 import com.stillpoint.wuwei.model.RandomMode
 import com.stillpoint.wuwei.model.StillpointConfig
 import com.stillpoint.wuwei.model.ThresholdDoorway
+import com.stillpoint.wuwei.model.WatchHapticPreset
 import com.stillpoint.wuwei.receiver.ChimeAlarmReceiver
 import com.stillpoint.wuwei.schedule.ChimeScheduler
+import com.stillpoint.wuwei.sync.SheetPromptSync
 import com.stillpoint.wuwei.ui.components.BreathPacerOverlay
 import com.stillpoint.wuwei.ui.components.EnsoChimeButton
 import com.stillpoint.wuwei.ui.components.HankoSeal
 import com.stillpoint.wuwei.ui.components.PromptCardOverlay
+import com.stillpoint.wuwei.ui.components.TapPatternRecorderDialog
 import com.stillpoint.wuwei.ui.components.ThresholdBellOverlay
 import com.stillpoint.wuwei.ui.components.YinYangIcon
 import com.stillpoint.wuwei.ui.theme.ZenColors
@@ -935,28 +942,113 @@ private fun SoundLabPanel(
                 onUpdate(config.copy(watchHapticEnabled = checked), false)
             }
             if (config.watchHapticEnabled) {
-                OutlinedButton(
-                    onClick = {
-                        val prompt = if (config.promptCardsEnabled) config.nextPromptAndIndex().first else null
-                        ChimeAlarmReceiver.postMindfulnessNotification(
-                            context = context,
-                            config = config,
-                            promptText = prompt,
-                            forceWatchHaptic = true
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Icon(Icons.Default.Watch, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Test Wrist Pulse on Watch", fontSize = 12.sp)
+                var showRecorder by remember { mutableStateOf(false) }
+
+                if (showRecorder) {
+                    TapPatternRecorderDialog(
+                        initialPattern = config.customWatchPattern,
+                        darkMode = config.darkMode,
+                        onSave = { newPattern ->
+                            val updated = config.copy(
+                                watchHapticPreset = WatchHapticPreset.CUSTOM,
+                                customWatchPattern = newPattern,
+                                watchChannelVersion = config.watchChannelVersion + 1
+                            )
+                            onUpdate(updated, false)
+                            showRecorder = false
+                            ChimeAlarmReceiver.postMindfulnessNotification(
+                                context = context,
+                                config = updated,
+                                promptText = if (updated.promptCardsEnabled) updated.nextPromptAndIndex().first else null,
+                                forceWatchHaptic = true
+                            )
+                        },
+                        onDismiss = { showRecorder = false }
+                    )
                 }
-                Text(
-                    "Tip: In the Galaxy Wearable app → Watch settings → Notifications → App notifications, make sure Oasis 無為 is turned ON.",
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Watch Vibration Pattern", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+
+                    WatchHapticPreset.entries.forEach { preset ->
+                        val selected = config.watchHapticPreset == preset
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (selected) MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f)
+                                    else MaterialTheme.colorScheme.surface
+                                )
+                                .clickable {
+                                    val updated = config.copy(
+                                        watchHapticPreset = preset,
+                                        watchChannelVersion = config.watchChannelVersion + 1
+                                    )
+                                    onUpdate(updated, false)
+                                    HapticPulse.playPattern(context, updated.activeWatchPattern())
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(preset.title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Text(preset.desc, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (selected) {
+                                Text("Active", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.secondary)
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { showRecorder = true },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                        ) {
+                            Icon(Icons.Default.TouchApp, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Tap Custom", fontSize = 11.sp, maxLines = 1)
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                val prompt = if (config.promptCardsEnabled) config.nextPromptAndIndex().first else null
+                                ChimeAlarmReceiver.postMindfulnessNotification(
+                                    context = context,
+                                    config = config,
+                                    promptText = prompt,
+                                    forceWatchHaptic = true
+                                )
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                        ) {
+                            Icon(Icons.Default.Watch, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Test Watch", fontSize = 11.sp, maxLines = 1)
+                        }
+                    }
+
+                    Text(
+                        "Saving a preset or custom rhythm refreshes the Android channel so your Galaxy Watch 6 feels the new pattern right away.",
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             ToggleRow("Soft Fade-In", "Gentle attack that never startles", config.softAttack) {
                 onUpdate(config.copy(softAttack = it), false)
@@ -1015,6 +1107,10 @@ private fun PromptsAndBreathPanel(
         )
     }
 
+    val context = LocalContext.current
+    var sheetUrlInput by remember(config.promptSheetUrl) { mutableStateOf(config.promptSheetUrl) }
+    var isSyncingSheet by remember { mutableStateOf(false) }
+
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -1026,6 +1122,111 @@ private fun PromptsAndBreathPanel(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Live Google Sheets Sync Section
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Live Google Sheets Sync", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    Text(
+                        "Keep your prompts fresh anytime without rebuilding the app",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Icon(Icons.Default.CloudSync, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.secondary)
+            }
+
+            OutlinedTextField(
+                value = sheetUrlInput,
+                onValueChange = { sheetUrlInput = it },
+                placeholder = { Text("Paste Google Sheet share or published CSV URL", fontSize = 12.sp) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = {
+                        val trimmed = sheetUrlInput.trim()
+                        if (trimmed.isEmpty()) {
+                            onUpdate(config.copy(promptSheetUrl = "", lastSheetSyncStatus = "Cleared sheet link"), false)
+                        } else {
+                            isSyncingSheet = true
+                            onUpdate(config.copy(promptSheetUrl = trimmed, lastSheetSyncStatus = "Syncing..."), false)
+                            thread(name = "OasisSheetSync") {
+                                val result = SheetPromptSync.fetchPrompts(trimmed)
+                                Handler(Looper.getMainLooper()).post {
+                                    isSyncingSheet = false
+                                    when (result) {
+                                        is SheetPromptSync.SyncResult.Success -> {
+                                            onUpdate(
+                                                config.copy(
+                                                    promptSheetUrl = trimmed,
+                                                    personalPrompts = result.prompts,
+                                                    lastSheetSyncMillis = System.currentTimeMillis(),
+                                                    lastSheetSyncStatus = "Synced ${result.prompts.size} prompts from Google Sheets"
+                                                ),
+                                                false
+                                            )
+                                        }
+                                        is SheetPromptSync.SyncResult.Error -> {
+                                            onUpdate(
+                                                config.copy(
+                                                    promptSheetUrl = trimmed,
+                                                    lastSheetSyncStatus = result.message
+                                                ),
+                                                false
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    enabled = !isSyncingSheet,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Default.CloudSync, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isSyncingSheet) "Syncing..." else "Sync Now", fontSize = 12.sp)
+                }
+            }
+
+            if (config.lastSheetSyncStatus.isNotBlank()) {
+                val syncTimeText = if (config.lastSheetSyncMillis > 0L) {
+                    " · ${formatMillis(config.lastSheetSyncMillis)}"
+                } else ""
+                Text(
+                    text = "${config.lastSheetSyncStatus}$syncTimeText",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+            }
+
+            ToggleRow(
+                title = "Auto-Sync Daily",
+                subtitle = "Silently pulls updates from Column A once every 24 hours",
+                checked = config.autoSyncSheet
+            ) {
+                onUpdate(config.copy(autoSyncSheet = it), false)
+            }
+
+            Text(
+                "Tip: In Google Sheets, go to File → Share → Publish to web → CSV (or Anyone with link can view). Active=FALSE rows are skipped.",
+                fontSize = 10.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
             Text("Personal Prompt Deck", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
 
             ToggleRow(
