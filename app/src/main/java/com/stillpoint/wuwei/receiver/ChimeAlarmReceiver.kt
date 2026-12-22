@@ -15,6 +15,7 @@ import androidx.core.content.ContextCompat
 import com.stillpoint.wuwei.MainActivity
 import com.stillpoint.wuwei.audio.ChimeSynthesizer
 import com.stillpoint.wuwei.audio.HapticPulse
+import com.stillpoint.wuwei.audio.WearHapticSender
 import com.stillpoint.wuwei.model.StillpointConfig
 import com.stillpoint.wuwei.model.StillpointPrefs
 import com.stillpoint.wuwei.schedule.ChimeScheduler
@@ -204,10 +205,23 @@ class ChimeAlarmReceiver : BroadcastReceiver() {
                         null
                     }
 
-                    if (config.breathCue || config.promptCardsEnabled || config.watchHapticEnabled) {
+                    var deliveredToWearCompanion = false
+                    if (config.watchHapticEnabled) {
+                        val wearResult = WearHapticSender.sendPulse(context, config, promptText)
+                        deliveredToWearCompanion = wearResult is WearHapticSender.SendResult.Sent
+                    }
+
+                    if (config.breathCue || config.promptCardsEnabled || (config.watchHapticEnabled && !deliveredToWearCompanion)) {
+                        // When the Wear OS companion handled the exact motor waveform,
+                        // keep the phone notification silent to prevent double-buzzing.
+                        val notifConfig = if (deliveredToWearCompanion) {
+                            config.copy(watchHapticEnabled = false)
+                        } else {
+                            config
+                        }
                         postMindfulnessNotification(
                             context = context,
-                            config = config,
+                            config = notifConfig,
                             promptText = promptText,
                             forceWatchHaptic = false
                         )

@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.stillpoint.wuwei.audio.ChimeSynthesizer
 import com.stillpoint.wuwei.audio.HapticPulse
+import com.stillpoint.wuwei.audio.WearHapticSender
 import com.stillpoint.wuwei.model.ChimeSound
 import com.stillpoint.wuwei.model.DEFAULT_PERSONAL_PROMPTS
 import com.stillpoint.wuwei.model.DEFAULT_THRESHOLD_DOORWAYS
@@ -943,6 +944,7 @@ private fun SoundLabPanel(
             }
             if (config.watchHapticEnabled) {
                 var showRecorder by remember { mutableStateOf(false) }
+                var watchSendStatus by remember { mutableStateOf<String?>(null) }
 
                 if (showRecorder) {
                     TapPatternRecorderDialog(
@@ -956,12 +958,18 @@ private fun SoundLabPanel(
                             )
                             onUpdate(updated, false)
                             showRecorder = false
-                            ChimeAlarmReceiver.postMindfulnessNotification(
-                                context = context,
-                                config = updated,
-                                promptText = if (updated.promptCardsEnabled) updated.nextPromptAndIndex().first else null,
-                                forceWatchHaptic = true
-                            )
+                            thread(name = "OasisWearSaveTest") {
+                                val prompt = if (updated.promptCardsEnabled) updated.nextPromptAndIndex().first else null
+                                val res = WearHapticSender.sendPulse(context, updated, prompt)
+                                Handler(Looper.getMainLooper()).post {
+                                    watchSendStatus = when (res) {
+                                        is WearHapticSender.SendResult.Sent ->
+                                            "Saved & sent custom rhythm to ${res.deviceName}"
+                                        is WearHapticSender.SendResult.NoWatchConnected ->
+                                            "Saved custom rhythm (previewed on phone)"
+                                    }
+                                }
+                            }
                         },
                         onDismiss = { showRecorder = false }
                     )
@@ -1025,13 +1033,27 @@ private fun SoundLabPanel(
                         }
                         FilledTonalButton(
                             onClick = {
+                                watchSendStatus = "Sending..."
                                 val prompt = if (config.promptCardsEnabled) config.nextPromptAndIndex().first else null
-                                ChimeAlarmReceiver.postMindfulnessNotification(
-                                    context = context,
-                                    config = config,
-                                    promptText = prompt,
-                                    forceWatchHaptic = true
-                                )
+                                thread(name = "OasisWearTest") {
+                                    val res = WearHapticSender.sendPulse(context, config, prompt)
+                                    Handler(Looper.getMainLooper()).post {
+                                        watchSendStatus = when (res) {
+                                            is WearHapticSender.SendResult.Sent ->
+                                                "Sent ${config.watchHapticPreset.title} to ${res.deviceName}"
+                                            is WearHapticSender.SendResult.NoWatchConnected ->
+                                                "Watch companion not reached — using fallback buzz"
+                                        }
+                                        if (res !is WearHapticSender.SendResult.Sent) {
+                                            ChimeAlarmReceiver.postMindfulnessNotification(
+                                                context = context,
+                                                config = config,
+                                                promptText = prompt,
+                                                forceWatchHaptic = true
+                                            )
+                                        }
+                                    }
+                                }
                             },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(14.dp),
@@ -1043,8 +1065,12 @@ private fun SoundLabPanel(
                         }
                     }
 
+                    watchSendStatus?.let { msg ->
+                        Text(msg, fontSize = 11.sp, color = MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.Medium)
+                    }
+
                     Text(
-                        "Saving a preset or custom rhythm refreshes the Android channel so your Galaxy Watch 6 feels the new pattern right away.",
+                        "With the Wear OS companion installed on your Galaxy Watch 6, exact waveforms and amplitude fades fire directly on the watch motor.",
                         fontSize = 10.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

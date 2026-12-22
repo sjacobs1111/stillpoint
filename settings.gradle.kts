@@ -15,3 +15,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "Oasis"
 include(":app")
+include(":wear")
